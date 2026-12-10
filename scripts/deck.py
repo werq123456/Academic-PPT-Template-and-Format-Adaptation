@@ -17,15 +17,23 @@ from pptx import Presentation
 from pptx.chart.data import CategoryChartData
 from pptx.dml.color import RGBColor
 from pptx.enum.chart import XL_CHART_TYPE, XL_LABEL_POSITION, XL_LEGEND_POSITION
+from pptx.enum.shapes import PP_PLACEHOLDER as PH
 from pptx.enum.text import MSO_AUTO_SIZE
 from pptx.util import Inches, Pt
 
-VERSION = "1.0.0"
+VERSION = "1.1.0"
 ID = re.compile(r"[A-Za-z_][A-Za-z0-9_.-]*\Z")
 TEMPLATE_PART = re.compile(r"ppt/(slideMasters|slideLayouts|theme)/.*\.(xml|rels)\Z")
 CONTENT_NS = "{http://schemas.openxmlformats.org/package/2006/content-types}"
 POTX = "application/vnd.openxmlformats-officedocument.presentationml.template.main+xml"
 PPTX = "application/vnd.openxmlformats-officedocument.presentationml.presentation.main+xml"
+SLOT_TYPES = {
+    "image": {PH.PICTURE, PH.BITMAP, PH.OBJECT},
+    "chart": {PH.CHART, PH.OBJECT},
+    "table": {PH.TABLE, PH.OBJECT},
+    "text": {PH.TITLE, PH.CENTER_TITLE, PH.SUBTITLE, PH.BODY, PH.OBJECT,
+             PH.VERTICAL_TITLE, PH.VERTICAL_BODY, PH.VERTICAL_OBJECT},
+}
 
 
 def require(ok, message):
@@ -117,6 +125,7 @@ def all_shapes(shapes):
 def inspect_shape(shape):
     entry = {"id": shape.shape_id, "name": shape.name, "kind": str(shape.shape_type),
              "placeholder_idx": shape.placeholder_format.idx if shape.is_placeholder else None,
+             "placeholder_type": str(shape.placeholder_format.type) if shape.is_placeholder else None,
              "box_inches": geometry(shape), "text": shape.text if shape.has_text_frame else None}
     if shape.has_table:
         table = shape.table
@@ -139,6 +148,7 @@ def read_slide(slide):
     return {"slide_id": slide.slide_id, "slide_part": str(slide.part.partname).lstrip("/"),
             "layout": slide.slide_layout.name,
             "layout_part": str(slide.slide_layout.part.partname).lstrip("/"),
+            "master_part": str(slide.slide_layout.slide_master.part.partname).lstrip("/"),
             "notes": note_frame.text if note_frame is not None else None,
             "shapes": [inspect_shape(shape) for shape in all_shapes(slide.shapes)]}
 
@@ -235,11 +245,12 @@ def replacement(slide, item):
 
 def placement(slide, element, prs):
     require(("placeholder" in element) != ("box_inches" in element), f"{element['id']}: choose one placement")
+    target_slot = None
     if "placeholder" in element:
-        shape = slot(slide, element["placeholder"])
-        require(not shape.has_text_frame or not shape.text.strip(),
+        target_slot = slot(slide, element["placeholder"])
+        require(target_slot.has_text_frame and not target_slot.text.strip(),
                 f"{element['id']}: requested placeholder already contains visible text")
-        result = geometry(shape)
+        result = geometry(target_slot)
     else:
         result = element["box_inches"]
     require(isinstance(result, (list, tuple)) and len(result) == 4 and numbers(result),
@@ -248,7 +259,7 @@ def placement(slide, element, prs):
     require(min(x, y) >= 0 and min(w, h) > 0 and x+w <= inches(prs.slide_width)+0.001
             and y+h <= inches(prs.slide_height)+0.001,
             f"{element['id']}: box lies outside the slide canvas")
-    return tuple(map(Inches, result))
+    return tuple(map(Inches, result)), target_slot
 
 
 def chart(slide, box, item, sources):
@@ -313,9 +324,11 @@ def chart(slide, box, item, sources):
 def add_element(slide, item, prs, plan_path, sources, warnings):
     key = item["id"]
     source_ids = refs(item, sources, key)
-    bounds = placement(slide, item, prs)
-    meta = {"id": key, "kind": item["kind"], "evidence": source_ids}
-    if item["kind"] == "image":
+    bounds, target_slot = placement(slide, item, prs)
+    kind = item["kind"]
+    compatible = target_slot is not None and target_slot.placeholder_format.type in SLOT_TYPES.get(kind, ())
+    meta = {"id": key, "kind": kind, "evidence": source_ids}
+    if kind == "image":
         path = (plan_path.parent/item["file"]).resolve()
         with Image.open(path) as picture:
             iw, ih = picture.size
@@ -325,12 +338,12 @@ def add_element(slide, item, prs, plan_path, sources, warnings):
         shape = slide.shapes.add_picture(str(path), x+(w-px)//2, y+(h-py)//2, width=px, height=py)
         meta.update({"file": str(path), "sha256": digest(path), "image_px": [iw, ih],
                      "caption": item.get("caption"), "figure": item.get("figure")})
-    elif item["kind"] == "chart":
+    elif kind == "chart":
         shape = chart(slide, bounds, item, sources)
         meta.update({k: item[k] for k in ("chart_type", "categories", "series", "units")})
         meta["number_format"] = item.get("number_format")
         meta["axis"] = item.get("axis")
-    elif item["kind"] == "table":
+    elif kind == "table":
         rows = item["rows"]
         require(rows and rows[0] and all(len(row) == len(rows[0]) for row in rows), f"{key}: ragged table")
         shape = slide.shapes.add_table(len(rows), len(rows[0]), *bounds)
@@ -338,14 +351,23 @@ def add_element(slide, item, prs, plan_path, sources, warnings):
             for j, val in enumerate(row):
                 shape.table.cell(i, j).text = str(val)
         meta["rows"] = rows
-    elif item["kind"] == "text":
-        shape = slide.shapes.add_textbox(*bounds)
-        write_paragraphs(shape, [{"text": item["text"], "font_pt": item.get("font_pt", 18)}],
+    elif kind == "text":
+        shape = target_slot if compatible else slide.shapes.add_textbox(*bounds)
+        paragraph = {"text": item["text"]}
+        if "font_pt" in item or not compatible:
+            paragraph["font_pt"] = item.get("font_pt", 18)
+        write_paragraphs(shape, [paragraph],
                          warnings, key)
         meta["text"] = item["text"]
     else:
         raise ValueError(f"{key}: unsupported element kind {item['kind']}")
+    if compatible and kind != "text":
+        # Keep the original placeholder marker and the fitted object's explicit geometry.
+        target_slot._replace_placeholder_with(shape._element)
+    elif target_slot is not None and not compatible:
+        warnings.append(f"{key}: the selected slot provides geometry only; its type cannot hold this object")
     shape.name = key
+    meta["native_placeholder"] = item.get("placeholder") if compatible else None
     return {**meta, "shape_id": shape.shape_id, "box_inches": geometry(shape)}
 
 
@@ -407,7 +429,8 @@ def write_slide(prs, slide, item, sources, plan_path, warnings, may_rewrite_titl
         require(notes is not None, f"{key}: generated slide needs speaker notes")
     outlined = read_slide(slide)
     return {"id": key, "slide_id": slide.slide_id, "slide_part": outlined["slide_part"],
-            "layout": outlined["layout"], "layout_part": outlined["layout_part"], "role": item.get("role"),
+            "layout": outlined["layout"], "layout_part": outlined["layout_part"], "master_part": outlined["master_part"],
+            "role": item.get("role"),
             "claim": item.get("claim", title), "title": slide.shapes.title.text if slide.shapes.title else title,
             "seconds": item.get("seconds"), "evidence": used, "notes": notes, "placeholders": authored,
             "elements": elements, "edits": edits, "uncertainty": item.get("uncertainty")}

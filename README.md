@@ -14,9 +14,9 @@ Read [SKILL.md](SKILL.md) and the supplied work order. On a standalone machine u
 python examples/make_fixture.py out
 python scripts/deck.py inspect out/target.pptx --report out/template-map.json
 python scripts/adapt.py out/starting.pptx out/target.pptx examples/adapt.json out/adapted.pptx --report out/conformance.json
-python scripts/preview.py out/adapted.pptx out/rendered --expect "1=Fictional workshop template" --report out/rendering.json
+python scripts/preview.py out/adapted.pptx out/rendered --layout-report out/conformance.json --review examples/review.json --report out/rendering.json
 ```
 
 This example creates a two-slide, 4:3 starting PPTX and an unrelated 16:9 native template. The adapted slides inherit the target background, footer, logo and layout geometry. The starting chart and speaking notes remain editable. Use [native adaptation](references/adaptation.md) for chart, image and placeholder mapping and [the slide plan](references/slide-plan.md) for new presentations. See [source and export checks](references/source-and-render.md) for PDF preparation and render validation.
 
-Version 1.0.0. Native build, PDF and preview helpers reuse code from the companion Academic PPT Creation and Editing Skill. The template graph adapter is specific to real master and layout transfer. Both workflows run offline with actual files. For undocumented template extensions or unsupported complex shapes, use a compatible native editor and verify the real result.
+Version 1.1.0. Native build, PDF and preview helpers reuse code from the companion Academic PPT Creation and Editing Skill. The template graph adapter is specific to real master and layout transfer. Both workflows run offline with actual files. For undocumented template extensions or unsupported complex shapes, use a compatible native editor and document the result.

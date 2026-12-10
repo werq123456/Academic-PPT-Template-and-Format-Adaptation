@@ -18,7 +18,7 @@ The inventory contains dimensions, each master/layout and its package identity, 
 | `sources` | A list of `{id,file,locator,version?}`. Prefer disambiguated locators such as PDF page + figure panel, results subsection, original data sheet and row/column. Use hashes and figure-crop receipts where helpful. |
 | `slides` | Each entry has stable `id`, `role`, `evidence` and optional claim/uncertainty. For a new slide set `title` and a layout index, name, or `{master,index/name}` from the inspection report. For an existing slide set one-based `slide` and target its actual objects. |
 | `placeholders` | `[{idx,paragraphs:[{text,evidence,level?,font_pt?}]}]`. Use inherited fonts by default. `replace_existing:true` permits rewriting just that placeholder in edit mode. |
-| `elements` | New native `chart`, `table` or `text` shapes, or a source `image`. Use one of `placeholder` (idx) and `box_inches:[left,top,width,height]`. Each needs `id` and `evidence`. |
+| `elements` | New native `chart`, `table` or `text` shapes, or a source `image`. Use one of `placeholder` (idx) and `box_inches:[left,top,width,height]`. A compatible chart, table or image uses the actual native placeholder while fitting within its geometry. A mismatched kind is reported as independently positioned. Each element needs `id` and `evidence`. |
 | `notes` | A string or `{guide,transition?,questions?}`. The script writes native notes and actual source locators. Include interpretation or an intended transition. |
 | `edits` | `[{shape_id,before,after,evidence}]`. Each edit must match a unique string within one native text run under the given shape. Other objects are kept. |
 

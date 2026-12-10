@@ -16,7 +16,7 @@ from zipfile import BadZipFile, ZipFile
 from lxml import etree
 from pptx import Presentation
 
-from deck import load_powerpoint, maybe_layout
+from deck import SLOT_TYPES, load_powerpoint, maybe_layout
 
 P = "http://schemas.openxmlformats.org/presentationml/2006/main"
 A = "http://schemas.openxmlformats.org/drawingml/2006/main"
@@ -262,6 +262,18 @@ def picture_aspect(native, bounds):
     return pixels[0]/pixels[1]
 
 
+def shape_content_kind(shape):
+    if shape.has_chart:
+        return "chart"
+    if shape.has_table:
+        return "table"
+    if shape._element.tag == q(P, "pic"):
+        return "image"
+    if shape.has_text_frame:
+        return "text"
+    return None
+
+
 def adapt_shapes(root, slide, layout, spec, old_canvas, new_canvas):
     slots = {shape.placeholder_format.idx: shape for shape in layout.placeholders}
     by_id = {shape.shape_id: shape for shape in slide.shapes}
@@ -288,12 +300,16 @@ def adapt_shapes(root, slide, layout, spec, old_canvas, new_canvas):
         box_old = actual_bounds(shape)
         target_slot = (placement.get("placeholder") if placement is not None
                        else slot_map.get(str(old_placeholder), old_placeholder))
-        need(old_placeholder is None or target_slot is not None,
-             f"{shape.name}: map existing placeholder content to a target layout slot")
+        fallback = None
         if target_slot is not None:
             need(type(target_slot) is int and target_slot in slots and target_slot not in used,
-                 f"{shape.name}: map to a unique available target layout placeholder")
+                 f"{shape.name}: map to a unique available target layout placeholder or specify a fallback box")
             native_slot = slots[target_slot]
+            kind = shape_content_kind(shape)
+            source_type = shape.placeholder_format.type if shape.is_placeholder else None
+            slot_type = native_slot.placeholder_format.type
+            need(not kind or slot_type in SLOT_TYPES[kind] or source_type == slot_type,
+                 f"{shape.name}: {slot_type} cannot hold this {kind}; select a compatible slot or explicit fallback")
             used.add(target_slot)
             placeholder_marker(node, native_slot)
             box = actual_bounds(native_slot)
@@ -311,12 +327,19 @@ def adapt_shapes(root, slide, layout, spec, old_canvas, new_canvas):
                 inherit_text(node)
             status = "target_placeholder"
         elif placement is not None:
-            need(old_placeholder is None, f"{shape.name}: use a true template placeholder for existing placeholder content")
+            if old_placeholder is not None:
+                fallback = placement.get("fallback_reason")
+                need(isinstance(fallback, str) and fallback.strip(),
+                     f"{shape.name}: record why this placeholder requires a fallback box")
+                marker = one(x(node, "./*/p:nvPr/p:ph"), "source placeholder to detach")
+                marker.getparent().remove(marker)
             box = numeric_box(placement, new_canvas)
             if node.tag == q(P, "pic"):
                 box = contains(box, picture_aspect(shape, box_old))
             resize_node(node, box)
-            status = "explicit_target_box"
+            status = "fallback_box" if fallback else "explicit_target_box"
+        elif old_placeholder is not None:
+            raise ValueError(f"{shape.name}: map occupied source placeholder {old_placeholder} or specify a fallback box")
         elif old_canvas != new_canvas:
             left, top, width, height = box_old
             box = tuple(round(v) for v in (pad[0]+left*uniform, pad[1]+top*uniform, width*uniform, height*uniform))
@@ -327,7 +350,8 @@ def adapt_shapes(root, slide, layout, spec, old_canvas, new_canvas):
             box = box_old
             status = "retained_object"
         records.append({"id": idx, "source_placeholder": old_placeholder, "target_placeholder": target_slot,
-                        "placement": status, "old_box_inches": as_inches(box_old), "new_box_inches": as_inches(box)})
+                        "placement": status, "fallback_reason": fallback, "old_box_inches": as_inches(box_old),
+                        "new_box_inches": as_inches(box)})
     return records, omitted
 
 
@@ -354,8 +378,12 @@ def check_geometry(record, page):
     objects = record["objects"]
     warnings = []
     for item in objects:
-        actual = as_inches(actual_bounds(shapes[item["id"]]))
+        shape = shapes[item["id"]]
+        actual = as_inches(actual_bounds(shape))
         item["reopened_box_inches"] = actual
+        idx = shape.placeholder_format.idx if shape.is_placeholder else None
+        need(idx == item["target_placeholder"],
+             f"Slide {record['slide']} shape {item['id']}: reopened placeholder differs from the plan")
         expected = item["new_box_inches"]
         need(all(abs(a-b) < 0.015 for a,b in zip(actual,expected)),
              f"Slide {record['slide']} shape {item['id']}: native geometry did not match the plan")
@@ -382,6 +410,10 @@ def adapt(source, template, plan, destination):
     need(chosen, "No slides in the requested adaptation")
     if "slide_count" in plan:
         need(len(old.slides) == plan["slide_count"], "Starting slide count conflicts with the work order")
+    scope = plan.get("scope", "selected")
+    need(scope in {"all", "selected"}, "Scope must be all or selected")
+    if scope == "all":
+        need(len(chosen) == len(old.slides), "Whole-deck adaptation requires a layout for every starting slide")
     if existing != required:
         need(plan.get("resize_to_template") is True and len(chosen) == len(old.slides),
              "For a different canvas, explicitly resize and map every starting slide")
@@ -489,7 +521,8 @@ def adapt(source, template, plan, destination):
     return {"starting_deck": str(source), "starting_sha256": original_hash, "template": str(template),
             "template_sha256": template_hash, "output": str(dest), "output_sha256": checksum(dest.read_bytes()),
             "source_canvas_inches": [round(v/EMU,4) for v in existing], "target_canvas_inches": [round(v/EMU,4) for v in required],
-            "slide_count": len(old.slides), "page_map": report, "imported_template_parts": copied.graph,
+            "slide_count": len(old.slides), "scope": scope, "page_map": report,
+            "unmapped_pages": sorted(set(range(1, len(old.slides)+1)) - chosen.keys()), "imported_template_parts": copied.graph,
             "external_template_dependencies": copied.external, "layout_id_remapping": rekeyed_layout_ids,
             "unchanged_original_part_count": len(unchanged),
             "verification": "Original slide text and notes retained. Native master and layout links verified after reopening."}
