@@ -1,0 +1,38 @@
+{
+  "slide_count": 2,
+  "resize_to_template": true,
+  "slides": [
+    {
+      "slide": 1,
+      "layout": "Title and Content",
+      "source_locator": "examples/brief.md, Setup and adaptation request",
+      "objects": [
+        {
+          "shape_id": 4,
+          "box_inches": [
+            1,
+            4.22,
+            5.8,
+            2.1
+          ]
+        }
+      ]
+    },
+    {
+      "slide": 2,
+      "layout": "Title Only",
+      "source_locator": "examples/brief.md, Table 1 and adaptation request",
+      "objects": [
+        {
+          "shape_id": 3,
+          "box_inches": [
+            0.9,
+            1.5,
+            11.5,
+            4.9
+          ]
+        }
+      ]
+    }
+  ]
+}
