@@ -139,7 +139,7 @@ def read_review(path, total):
 
 def read_layout_report(path, fingerprint, total):
     if path is None:
-        return {}, None
+        return {}, {}, None
     source = json.loads(path.read_text(encoding="utf-8-sig"))
     require((source.get("output_sha256") or source.get("pptx_sha256")) == fingerprint,
             "Layout report describes a different PPTX. Regenerate it from the actual delivered file.")
@@ -148,14 +148,18 @@ def read_layout_report(path, fingerprint, total):
         layouts = {number: {"layout_part": entry["target_layout_output"],
                             "master_part": entry["target_master_output"],
                             "layout_review": entry.get("layout_review", [])} for number, entry in records.items()}
+        evidence = {number: {"source_locators": [entry["source_locator"]]} for number, entry in records.items()}
     else:
         records = pages_by_number(source["slide_map"], "page", total)
         layouts = {number: {k: entry[k] for k in ("layout_part", "master_part") if k in entry}
                    for number, entry in records.items()}
+        locators = {item["id"]: f"{item['file']} · {item['locator']}" for item in source.get("sources", [])}
+        evidence = {number: {"source_locators": [locators[key] for key in entry.get("evidence", [])],
+                             "uncertainty": entry.get("uncertainty")} for number, entry in records.items()}
     require(layouts, "Layout report contains no mapped pages")
     unmapped = sorted(set(range(1, total+1)) - layouts.keys())
     require(source.get("scope") != "all" or not unmapped, "Whole-deck layout report omits slides")
-    return layouts, {"file": str(path.resolve()), "sha256": digest(path), "unmapped_pages": unmapped}
+    return layouts, evidence, {"file": str(path.resolve()), "sha256": digest(path), "unmapped_pages": unmapped}
 
 
 def anchor_checks(page, anchors):
@@ -167,21 +171,23 @@ def anchor_checks(page, anchors):
     checks = []
     for anchor in anchors:
         matches = page.search_for(anchor["text"])
-        sizes = [size for span, size in spans if any(
-            (span & hit).get_area() >= 0.5*min(span.get_area(), hit.get_area())
-            and (span & hit).get_area() > 0 for hit in matches)]
+        found = bool(matches)
         inside = None
         if "box_inches" in anchor:
             left, top, width, height = (v*72 for v in anchor["box_inches"])
             expected = fitz.Rect(left-2, top-2, left+width+2, top+height+2)
-            inside = bool(matches) and all(expected.contains(hit) for hit in matches)
+            matches = page.search_for(anchor["text"], clip=expected) if found else []
+            inside = bool(matches)
+        sizes = [size for span, size in spans if any(
+            (span & hit).get_area() >= 0.5*min(span.get_area(), hit.get_area())
+            and (span & hit).get_area() > 0 for hit in matches)]
         minimum = anchor.get("min_pt", 0)
         size_ok = not minimum or (bool(sizes) and min(sizes)+0.05 >= minimum)
-        checks.append({"text": anchor["text"], "found": bool(matches), "inside_expected_box": inside,
+        checks.append({"text": anchor["text"], "found": found, "inside_expected_box": inside,
                        "minimum_pdf_pt": round(min(sizes), 2) if sizes else None,
                        "required_minimum_pt": minimum or None,
                        "pdf_rectangles_pt": [list(hit) for hit in matches],
-                       "passed": bool(matches) and inside is not False and size_ok})
+                       "passed": bool(matches) and size_ok})
     return checks
 
 
@@ -225,7 +231,7 @@ def main():
             raise ValueError("Keep input and report paths distinct from the PNG previews")
         pptx_hash = digest(src)
         reviews = read_review(args.review, len(prs.slides))
-        mappings, layout_summary = read_layout_report(args.layout_report, pptx_hash, len(prs.slides))
+        mappings, evidence_map, layout_summary = read_layout_report(args.layout_report, pptx_hash, len(prs.slides))
         expected = {}
         for phrase in args.expect:
             index, value = phrase.split("=", 1)
@@ -266,7 +272,11 @@ def main():
                 with fitz.open(str(path)) as check:
                     if check.page_count != 1:
                         raise ValueError(f"Could not reopen {path}")
-                text_checks = phrase_check(page, expected.get(index, []))
+                native = native_objects(slide)
+                title = " ".join((native["title"] or "").split())
+                required_text = expected.get(index, [])
+                phrases = phrase_check(page, [*required_text, title] if title else required_text)
+                text_checks = {phrase: phrases[phrase] for phrase in required_text}
                 if not same_size:
                     text_issues.append(f"page {index} dimensions differ from the native canvas")
                 if not all(text_checks.values()):
@@ -279,13 +289,14 @@ def main():
                                for expected in expected_fonts.get(index, [])}
                 if not all(font_checks.values()):
                     text_issues.append(f"page {index} required PDF font missing: {font_checks}; found {names}")
-                native = native_objects(slide)
                 mapping = mappings.get(index)
                 if mapping:
                     for field in ("layout_part", "master_part"):
                         if field in mapping and native[field] != mapping[field]:
                             text_issues.append(f"page {index} reopened {field} differs from the layout report")
                 review = reviews.get(index, {})
+                evidence = evidence_map.get(index, {})
+                locators = list(dict.fromkeys([*evidence.get("source_locators", []), *review.get("evidence", [])]))
                 anchor_results = anchor_checks(page, review.get("anchors", []))
                 for anchor in anchor_results:
                     if not anchor["passed"]:
@@ -300,7 +311,9 @@ def main():
                                 "pdf_fonts": names, "font_checks": font_checks,
                                 "embedded_fonts": sorted({f[3] for f in fonts if f[0] and doc.extract_font(f[0])[-1]}),
                                 "text_checks": text_checks, "layout_mapping": mapping,
-                                "source_locators": review.get("evidence", []), "rendered_anchors": anchor_results,
+                                "native_title_found_in_pdf_text": phrases.get(title),
+                                "source_locators": locators, "uncertainty": evidence.get("uncertainty"),
+                                "rendered_anchors": anchor_results,
                                 "png": str(path),
                                 "pixel_size": [pixels.width, pixels.height], "png_sha256": digest(path)})
         report = {"pptx": str(src), "pptx_sha256": pptx_hash, "pdf": str(pdf),

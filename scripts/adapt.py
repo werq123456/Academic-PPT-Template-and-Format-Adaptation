@@ -2,6 +2,7 @@
 """Import a real PowerPoint master graph and bind existing slides to its layouts."""
 
 import argparse
+from collections import Counter
 from copy import copy, deepcopy
 from hashlib import sha256
 import json
@@ -274,6 +275,59 @@ def shape_content_kind(shape):
     return None
 
 
+def compatible_slot(shape, slot):
+    kind = shape_content_kind(shape)
+    slot_type = slot.placeholder_format.type
+    return (not kind or slot_type in SLOT_TYPES[kind]
+            or (shape.is_placeholder and shape.placeholder_format.type == slot_type))
+
+
+def assign_slots(shapes, placements, explicit, slots):
+    """Resolve explicit assignments first, then safe defaults for occupied placeholders."""
+    assigned, used, pending = {}, set(), []
+
+    def bind(shape, idx, method):
+        need(type(idx) is int and idx in slots and idx not in used,
+             f"{shape.name}: target placeholder {idx!r} is missing or already assigned")
+        need(compatible_slot(shape, slots[idx]),
+             f"{shape.name}: target placeholder {idx} cannot hold this object; use another slot or an explicit box")
+        assigned[shape.shape_id] = (idx, method)
+        used.add(idx)
+
+    for shape in shapes.values():
+        placement = placements.get(shape.shape_id)
+        if placement is not None:
+            if "placeholder" in placement:
+                bind(shape, placement["placeholder"], "explicit")
+            continue
+        if not shape.is_placeholder or is_empty_placeholder(shape):
+            continue
+        old_idx = shape.placeholder_format.idx
+        if str(old_idx) in explicit:
+            bind(shape, explicit[str(old_idx)], "explicit")
+        else:
+            pending.append(shape)
+
+    unresolved = []
+    for shape in pending:
+        idx = shape.placeholder_format.idx
+        if idx in slots and idx not in used and compatible_slot(shape, slots[idx]):
+            bind(shape, idx, "same_index")
+        else:
+            unresolved.append(shape)
+
+    unmapped_types = Counter(shape.placeholder_format.type for shape in unresolved)
+    for shape in unresolved:
+        original = shape.placeholder_format
+        candidates = [idx for idx, slot in slots.items()
+                      if idx not in used and slot.placeholder_format.type == original.type]
+        need(len(candidates) == 1 and unmapped_types[original.type] == 1,
+             f"{shape.name} (shape {shape.shape_id}, source placeholder {original.idx}): "
+             f"map explicitly or provide a fallback box; available same-type targets: {candidates}")
+        bind(shape, candidates[0], "unique_type")
+    return assigned
+
+
 def adapt_shapes(root, slide, layout, spec, old_canvas, new_canvas):
     slots = {shape.placeholder_format.idx: shape for shape in layout.placeholders}
     by_id = {shape.shape_id: shape for shape in slide.shapes}
@@ -284,10 +338,11 @@ def adapt_shapes(root, slide, layout, spec, old_canvas, new_canvas):
         need(type(shape_id) is int and shape_id in by_id and shape_id not in shape_targets, "Unknown or duplicate top-level shape target")
         need(("placeholder" in item) != ("box_inches" in item), "Specify a template placeholder or an explicit box")
         shape_targets[shape_id] = item
+    assigned = assign_slots(by_id, shape_targets, slot_map, slots)
     condition = bool(spec.get("inherit_text", True))
     uniform = min(new_canvas[0]/old_canvas[0], new_canvas[1]/old_canvas[1])
     pad = ((new_canvas[0]-old_canvas[0]*uniform)/2, (new_canvas[1]-old_canvas[1]*uniform)/2)
-    used, records, omitted = set(), [], []
+    records, omitted = [], []
     for idx, shape in by_id.items():
         placement = shape_targets.get(idx)
         old_placeholder = shape.placeholder_format.idx if shape.is_placeholder else None
@@ -298,19 +353,10 @@ def adapt_shapes(root, slide, layout, spec, old_canvas, new_canvas):
             continue
         node = base_shape_xml(root, idx)
         box_old = actual_bounds(shape)
-        target_slot = (placement.get("placeholder") if placement is not None
-                       else slot_map.get(str(old_placeholder), old_placeholder))
+        target_slot, match = assigned.get(idx, (None, None))
         fallback = None
         if target_slot is not None:
-            need(type(target_slot) is int and target_slot in slots and target_slot not in used,
-                 f"{shape.name}: map to a unique available target layout placeholder or specify a fallback box")
             native_slot = slots[target_slot]
-            kind = shape_content_kind(shape)
-            source_type = shape.placeholder_format.type if shape.is_placeholder else None
-            slot_type = native_slot.placeholder_format.type
-            need(not kind or slot_type in SLOT_TYPES[kind] or source_type == slot_type,
-                 f"{shape.name}: {slot_type} cannot hold this {kind}; select a compatible slot or explicit fallback")
-            used.add(target_slot)
             placeholder_marker(node, native_slot)
             box = actual_bounds(native_slot)
             check_rect(box, new_canvas, shape.name)
@@ -338,8 +384,6 @@ def adapt_shapes(root, slide, layout, spec, old_canvas, new_canvas):
                 box = contains(box, picture_aspect(shape, box_old))
             resize_node(node, box)
             status = "fallback_box" if fallback else "explicit_target_box"
-        elif old_placeholder is not None:
-            raise ValueError(f"{shape.name}: map occupied source placeholder {old_placeholder} or specify a fallback box")
         elif old_canvas != new_canvas:
             left, top, width, height = box_old
             box = tuple(round(v) for v in (pad[0]+left*uniform, pad[1]+top*uniform, width*uniform, height*uniform))
@@ -350,7 +394,8 @@ def adapt_shapes(root, slide, layout, spec, old_canvas, new_canvas):
             box = box_old
             status = "retained_object"
         records.append({"id": idx, "source_placeholder": old_placeholder, "target_placeholder": target_slot,
-                        "placement": status, "fallback_reason": fallback, "old_box_inches": as_inches(box_old),
+                        "placement": status, "slot_match": match, "fallback_reason": fallback,
+                        "old_box_inches": as_inches(box_old),
                         "new_box_inches": as_inches(box)})
     return records, omitted
 

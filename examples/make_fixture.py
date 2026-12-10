@@ -94,6 +94,7 @@ def fixture(output):
         if idx == 1:
             body = layout.placeholders.get(idx=1)
             body.left, body.top, body.width, body.height = map(Inches, (0.9, 1.76, 11.1, 2.0))
+            body._element.ph.idx = 7
     save_footer(template, "Fictional workshop template", "275f4c", True)
     template.save(output/"target.pptx")
 

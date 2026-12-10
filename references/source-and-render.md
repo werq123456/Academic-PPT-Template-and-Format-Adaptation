@@ -16,12 +16,12 @@ Write one short presenter cue per idea, with a transition or qualifying point. T
 
 ```bash
 python scripts/preview.py talk.pptx rendered --dpi 144 \
-  --layout-report slide-map.json --review review.json --report rendering.json
+  --layout-report slide-map.json --report rendering.json
 ```
 
-`--backend libreoffice` or `--backend powerpoint` selects an installed native renderer. If the case prescribes its own office exporter, pass the actual final exported PDF using `--existing-pdf PATH --renderer "Actual renderer and version"`. The script compares native and PDF page counts and dimensions, writes one reopening-tested RGB PNG per page, and hashes the actual files. `--layout-report` accepts the report from `deck.py build` or `adapt.py` and checks the final file hash and reopened native layout/master paths. A stale report is rejected before export.
+`--backend libreoffice` or `--backend powerpoint` selects an installed native renderer. If the case prescribes its own office exporter, pass the actual final exported PDF using `--existing-pdf PATH --renderer "Actual renderer and version"`. The script compares native and PDF page counts and dimensions, writes one reopening-tested RGB PNG per page, and hashes the actual files. `--layout-report` accepts the report from `deck.py build` or `adapt.py`, checks the final file hash and reopened layout/master paths, and fills the page source locators from the original plan. It also records whether the native title was found in the extracted PDF text, an observation to inspect if the title is outlined. A stale report is rejected before export.
 
-For `--review`, use the structure in [the fictional review plan](../examples/review.json). Make one row for each page:
+Add `--review review.json` for additional case-specific page checks using [the fictional review plan](../examples/review.json). Make one row for each page:
 
 | Field | What to enter |
 |---|---|
@@ -29,7 +29,7 @@ For `--review`, use the structure in [the fictional review plan](../examples/rev
 | `evidence` | Nonempty list of exact document/figure/table locators or an explicit uncertainty description. Record each important claim in the case's evidence mapping as well. |
 | `notes_required` | True if that page must have native speaker notes. |
 | `min_objects` | Minimum counts of native `native_charts`, `native_tables`, `text_objects` or `picture_objects` as required. |
-| `anchors` | Important visible text, which can include a number with its unit, source label, slide title or recurring footer. Optionally supply `box_inches:[left,top,width,height]` and `min_pt` from the template or case. Pick text unique on its page if applying a bounding box. PDF text positions and measured font sizes are written into the report. |
+| `anchors` | Important visible text, which can include a number with its unit, source label, slide title or recurring footer. Optionally supply `box_inches:[left,top,width,height]` and `min_pt` from the template or case. With a box, position and size are checked against the text inside that box. PDF text positions and measured font sizes are written into the report. |
 
 Use `--expect PAGE=TEXT` for additional phrase checks and `--expect-font PAGE=FAMILY` for fonts explicitly required on that page. An anchor may need a shorter excerpt when PDF text is split or vectorized. Inspect that PDF to resolve the cause and state any visual-only verification. The script writes failed per-page checks before exiting unsuccessfully. Check all PNGs for label/axis legibility, intentional overlays, contrast, correct source crop, recurring template graphics and missing glyphs. Compare the actual beginning and ending slides on an edit. PDF text coordinates and native object counts are measured checks, while evidence meaning and visual quality need review.
 
