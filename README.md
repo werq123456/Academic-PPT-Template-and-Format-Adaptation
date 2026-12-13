@@ -1,22 +1,37 @@
-# Academic PPT Template and Format Adaptation
+# `academic-ppt-template-forge` — Academic PPT Template & Format Adaptation Skill
 
-A native PowerPoint Skill for applying an actual template and verifying the whole deck. Its adapter transfers the target master, layouts, theme and dependencies into an editable copy of a starting deck. The slide planner can also fill an original template with new source-grounded content.
+A deterministic, tool-backed Agent Skill for **template-grounded academic PPTX authoring, native OOXML whole-deck template/aspect-ratio migration (4:3 ↔ 16:9), whole-deck batch consistency verification, and native Office PDF/PNG rendering**.
 
-## Quickstart
+## Workflow Pipeline
 
-Read [SKILL.md](SKILL.md) and the supplied work order. On a standalone machine use Python 3.9+ and `python -m pip install -r requirements.txt`. Use installed LibreOffice or Microsoft PowerPoint to generate the PDF and PNG. In Harbor keep the case's original contracts and write deliverables under `/app/output`.
-
-### Fictional native adaptation
-
-[Source brief](examples/brief.md) · [Explicit page mapping](examples/adapt.json) · [Observed example output](examples/example-output.md)
-
-```bash
-python examples/make_fixture.py out
-python scripts/deck.py inspect out/target.pptx --report out/template-map.json
-python scripts/adapt.py out/starting.pptx out/target.pptx examples/adapt.json out/adapted.pptx --report out/conformance.json
-python scripts/preview.py out/adapted.pptx out/rendered --dpi 108 --layout-report out/conformance.json --report out/rendering.json
+```
+Paper PDF / Tables + Target PPTX/POTX Template (+ optional Starting PPTX)
+   │
+   ▼  [1] paper_intake.py inspect     ──► SHA-256 hashes, PDF text/anchors/figures,
+   │                                      PPTX/POTX master/layout/theme-font inventory
+   │
+   ├──► Mode A: build_deck.py build   ──► Author new deck on real POTX/PPTX master (C14N verified)
+   │                                      OR surgical edit (keep_slides + cross-run text patches)
+   │
+   ├──► Mode B: adapt_template.py     ──► Native OOXML whole-deck / scoped master & 4:3->16:9 migration
+   │                                      (preserves native charts, tables, images & speaker notes)
+   │
+   ▼  [2] render_and_audit.py         ──► LibreOffice/PowerPoint PDF + slide PNGs + contact_sheet.png
+   │                                      + batch_consistency (master %, title alignment, theme vs PDF fonts)
+   │
+   ▼  [3] build_result.py             ──► Dynamic /input/case.json output_contract -> result.json
 ```
 
-This example creates a two-slide, 4:3 starting PPTX and an unrelated 16:9 native template. The adapted slides inherit the target background, footer, logo and layout geometry. The starting chart and speaker notes remain editable. The rendering report carries the page source locators directly from the conformance report. Add `--review examples/review.json` to verify the example's explicit font-size and text-position checks. See [native adaptation](references/adaptation.md), [the slide plan](references/slide-plan.md) or [source and export checks](references/source-and-render.md) for case-specific settings.
+## Quick Start & Self-Verification
 
-Version 1.2.0. Native build, PDF and preview helpers reuse code from the companion Academic PPT Creation and Editing Skill. The template graph adapter is specific to real master and layout transfer. Both workflows run offline with actual files. For undocumented template extensions or unsupported complex shapes, use a compatible native editor and document the result.
+```bash
+pip install -r requirements.txt
+python3 scripts/self_test.py
+```
+
+## Dependencies & Scope
+
+- Python `3.9+` with `python-pptx`, `PyMuPDF`, `Pillow`, `lxml`.
+- Native PDF rendering via LibreOffice Impress (`soffice`/`libreoffice`) or Microsoft PowerPoint COM (`win32com` on Windows).
+- **In Scope**: Real master/layout inheritance, whole-deck template/aspect-ratio migration, proportional figure fitting, font/layout batch consistency, complementary speaker notes, and PDF/PNG verification.
+- **Out of Scope**: Statistical modeling, artistic illustration, and manuscript prose editing.

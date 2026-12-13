@@ -1,26 +1,104 @@
 ---
-name: academic-ppt-template-adaptation
-description: Generate a source-grounded academic PPTX on real native template layouts or adapt an existing editable deck to a supplied PPTX/POTX master. Use when template, layout, placeholder, per-page consistency and verified PDF/PNG output matter.
+name: academic-ppt-template-forge
+description: Author source-grounded academic PPTX decks directly on supplied PPTX/POTX master layouts OR migrate existing editable decks onto new institutional/conference templates with intact charts, tables, notes, whole-deck batch consistency, font auditing, and verified PDF/PNG previews.
 ---
 
-# Academic presentation template adaptation
+# Academic PPT Template & Format Adaptation (`academic-ppt-template-forge`)
 
-Use the supplied PowerPoint template to produce an editable academic talk, with page-level links between the source evidence, native layout, speaker notes and actual render.
+Use this skill whenever tasked with applying a real PowerPoint template (`.pptx` / `.potx`), migrating an existing deck across templates or aspect ratios (e.g., 4:3 → 16:9), enforcing whole-deck typography/color/layout batch consistency, or converting a scientific paper into a template-compliant editable presentation with rendered PDF/PNG verification.
 
-## Read the case and plan the whole deck
+## 0. Setup & Non-Negotiable Rules
 
-- In Harbor read `/input/case.json`, the case task, actual scientific materials, supplied PPTX/POTX and any starting deck. Read the environment's resource manifest. Use `/app/work` for drafts and `/app/output` for requested deliverables. Resolve scripts relative to this file under `/skills/weekly-skill`. Capture the exact `case_id`, requested artifacts and names, and `output_contract` fields and types before building. Maintain a provisional result with real status as artifacts become available.
-- Run `python scripts/deck.py inspect INPUT --report INVENTORY.json` for each native input. Review the template's reference slides or masters visually when available. Match each page to a real layout and slot using the inventory, the intended content role and the case scope. A whole-deck migration needs a target layout for each page even when the canvas size stays the same.
-- Make the page plan from the complete source and the required audience, duration and slide count. Carry question, method, results, limitations and conclusion through the narrative as the case requires. For each sourced assertion or figure keep the document, page/section/figure panel or data columns and rows, along with conditions, units and uncertainty. Keep a visible source line for important claims and figures when the case calls for it, and put the full locator and interpretation in native notes. Use `scripts/paper.py` to index pages or crop exact source panels.
+```bash
+export SKILL_DIR="${SKILL_DIR:-/skills/weekly-skill}"
+[ -d "$SKILL_DIR/scripts" ] || export SKILL_DIR="$(cd "$(dirname "${BASH_SOURCE[0]:-$0}")" && pwd)"
+mkdir -p /app/work /app/output
+```
 
-## Produce a native editable result
+### Hard Rules
+1. **Primary Materials & Real Templates Are Ground Truth**: Read `/input/case.json`, `task.md`, full PDF text/tables, and inspect every supplied `.pptx`/`.potx` template or starting deck. Never guess layout indices, fabricate metrics/units, or override paper facts with noisy metadata labels.
+2. **True Master/Layout/Placeholder Inheritance Across ALL Slides**: Never paste text onto blank slides while ignoring the template master, and never fix only the cover + first 3 slides while leaving remaining slides on an old master. Map **every** slide to a real layout/placeholder so theme fonts, theme colors, logos, margins, and footers are inherited uniformly.
+3. **Proportional Figures & Zero Crowding**: Fit figures and cropped PDF panels proportionally (never stretch or distort); shorten crowded bullet wording or switch to a two-column layout before shrinking type below 14 pt. Explicitly distinguish `experimental_data` vs `schematic_diagram` vs `prior_work`.
+4. **Complementary Speaker Notes & Page-Level Evidence**: Preserve exact source locators (PDF page, figure/table/section) on every slide and write complementary speaker notes (interpretation, figure reading, transitions, caveats, Q&A) — never copy-paste slide bullets verbatim.
+5. **Early-Save & Visual Batch Audit**: Produce an editable `.pptx`, rendered `.pdf`, per-slide `.png` + `contact_sheet.png`, evidence/conformance report, and `/app/output/result.json` early, then visually inspect `contact_sheet.png` to verify cross-slide alignment, fonts, and zero overlaps.
 
-- **Author from the supplied template.** Use [the slide plan](references/slide-plan.md) and `scripts/deck.py build` for inherited title/body text and native charts and tables in compatible slots. Fit the wording and choose better layouts or panels before shrinking type. Rebuild charts only from traceable data with matching categories, axes, units, precision and uncertainty. Otherwise retain the proportional source panel and its original caption, with the slide annotations editable.
-- **Adapt the supplied starting deck.** Use [native adaptation](references/adaptation.md) and `scripts/adapt.py` to transfer the target master, bind actual layouts and keep editable objects and notes. Use `scope: all` for whole-deck migration. A compatible same-index slot or a unique unused slot of the same type can be selected automatically. Resolve ambiguous slots explicitly. When no compatible slot exists, place the editable source object in a documented fallback box. For a scoped edit, change the named starting objects and check untouched pages.
+---
 
-## Deliver and verify
+## 1. Execution Workflow
 
-- Export once the editable deck opens: `python scripts/preview.py TALK.pptx RENDERED --layout-report LAYOUT.json --report RENDER.json`. This reuses the build or adaptation report to link the exact deck, page evidence, layouts, native notes and editable objects with the PDF and PNGs. Use [targeted render checks](references/source-and-render.md) for case-required fonts, labels, source citations, measured text or footers. Compare every page visually with the template and the source. Make any corrections in the PPTX and export again.
-- Finalize `/app/output/result.json` in the case's original schema. Point to actual editable and rendered files, page-level source/notes and conformance records, and unresolved deviations. Retain completed artifacts if a required input, renderer or feature is unavailable, and state exactly which checks could run. A technical check does not establish scientific correctness.
+### Step 1 — Evidence-First Intake & Template/Font Inventory
 
-[Offline setup and example](README.md). The bundled scripts use Python 3.9+, python-pptx, lxml, Pillow and PyMuPDF. PDF export uses installed LibreOffice or PowerPoint with pywin32.
+```bash
+python3 "$SKILL_DIR/scripts/paper_intake.py" inspect \
+  --input-dir /input \
+  --work-dir /app/work
+```
+
+Inspect `/app/work/intake_summary.md`, `/app/work/template_inventory.json`, and `/app/work/pdf_text_*.json`:
+- Record `case_id`, `output_contract`, required audience/duration/slide count, and template `theme_fonts` vs container installed `fonts` (`fc-list`).
+- Check exact `layouts[]` indices/names, placeholder `idx` + `box_inches`, and (when a starting deck is present) existing slide numbers and `shape_id` values.
+- Use `extracted_figures/` or crop exact vector figure panels cleanly with:
+  ```bash
+  python3 "$SKILL_DIR/scripts/paper_intake.py" crop /input/paper.pdf /app/work/crops/fig.png \
+    --page 4 --rect X0 Y0 X1 Y1 --dpi 240 --report /app/work/crops/fig.json
+  ```
+
+### Step 2 — Choose Mode (Can Chain Mode B → Mode A `edit` When Both Migrating & Revising)
+
+#### Mode A — Author New Deck on Supplied Template OR Edit Starting Deck (`build_deck.py`)
+Consult `$SKILL_DIR/references/slide_plan_guide.md` and `$SKILL_DIR/references/audience_profiles.json`:
+- Use `mode: "new"` with `template: "/input/template.potx"` (or `.pptx`) to build fresh slides directly inside real template layouts while verifying all `slideMasters`/`slideLayouts`/`theme` XML parts stay byte-identical.
+- Use `mode: "edit"` with `starting_deck` for targeted cross-run text edits, `keep_slides` shortening/reordering, or adding new slides while keeping untouched slides unmodified.
+
+```bash
+python3 "$SKILL_DIR/scripts/build_deck.py" build \
+  /app/work/slide_plan.json /app/output/presentation.pptx \
+  --out-map /app/output/slide_evidence_map.json \
+  --out-notes /app/output/speaker_notes.md
+cp /app/work/slide_plan.json /app/output/slide_plan.json
+```
+
+#### Mode B — Whole-Deck / Scoped Template & Aspect-Ratio Migration (`adapt_template.py`)
+When adapting an existing `starting_deck.pptx` onto a **different** supplied `target_template.pptx`/`.potx` (including 4:3 → 16:9 migration), consult `$SKILL_DIR/references/template_adaptation_guide.md`:
+- Set `"scope": "all"` for whole-deck migration and `"resize_to_template": true` if canvas dimensions differ.
+- Imports the target master/layout/theme graph natively, re-binds placeholders with `inherit_text: true` so theme fonts/colors apply cleanly, fits pictures proportionally, and preserves native charts, tables, and speaker notes!
+
+```bash
+python3 "$SKILL_DIR/scripts/adapt_template.py" \
+  /input/starting_deck.pptx /input/target_template.potx \
+  /app/work/adapt_plan.json /app/output/presentation.pptx \
+  --report /app/output/adaptation_conformance.json
+```
+*(If content edits or slide shortening are also required after migration, chain `build_deck.py build` in `mode: "edit"` on the adapted PPTX into a separate final `.pptx` path.)*
+
+### Step 3 — Native Render, Contact Sheet & Batch-Consistency Audit
+
+```bash
+python3 "$SKILL_DIR/scripts/render_and_audit.py" \
+  /app/output/presentation.pptx /app/output/preview \
+  --dpi 150 \
+  --out-report /app/output/render_audit.json
+```
+
+Inspect `/app/output/render_audit.json` and `/app/output/preview/contact_sheet.png`:
+- Verify `verdict != "FAIL"`, exact slide count, `batch_consistency.single_master_coverage_pct == 100.0` (for whole-deck adaptation), low `content_title_top_spread_in`, zero blank slides, zero severe `shape_overlaps`, and check `template_theme_fonts` vs `exported_pdf_fonts` (log any container font substitution transparently in `uncertainties`).
+- Fix any crowding or overlap in the plan, rebuild, and re-render.
+
+### Step 4 — Assemble & Verify `/app/output/result.json`
+
+```bash
+python3 "$SKILL_DIR/scripts/build_result.py" \
+  --case-json /input/case.json \
+  --status completed \
+  --summary "Concise factual summary of template adaptation, whole-deck consistency, evidence mapping, and verified PDF/PNG previews." \
+  --pptx /app/output/presentation.pptx \
+  --pdf /app/output/preview/presentation.pdf \
+  --preview-dir /app/output/preview \
+  --evidence-map /app/output/slide_evidence_map.json \
+  --notes-md /app/output/speaker_notes.md \
+  --render-audit /app/output/render_audit.json \
+  --intake-json /app/work/intake_report.json \
+  --out /app/output/result.json
+```
+
+Check `contract_check.all_verified == true`. Consult `$SKILL_DIR/references/troubleshooting.md` for scanned/encrypted PDFs, missing fonts, placeholder shortages, or renderer fallbacks.
