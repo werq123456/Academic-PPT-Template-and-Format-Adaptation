@@ -38,3 +38,9 @@ python3 "$SKILL_DIR/scripts/adapt_template.py" \
 ```
 
 After running `adapt_template.py`, if you also need targeted text edits, shortening (`keep_slides`), or updated notes on the adapted deck, run `build_deck.py build` in `mode: "edit"` on `/app/output/adapted.pptx` (writing to a new output filename), then verify the entire deck with `render_and_audit.py`.
+
+## Saved evidence
+
+Add --out-map slide_evidence_map.json --out-notes speaker_notes.md to the migration command. The main report also includes slides for all pages, with native master and layout part names checked after saving. Its page_map holds the detailed shape placement decisions on affected slides. An explicit object entry can set inherit_text false along with its placeholder to retain a semantic color. Inspect all such exceptions visually. Automatic assignment keeps title placeholders separate from other text roles. Use explicit mapping for unusual templates.
+
+File hashes link the presentation, notes and exports. Keep a separate directory for each revision. A stale map, missing report or outdated preview causes a partial delivery until regenerated. Any added scientific content needs its own original paper or data citation.

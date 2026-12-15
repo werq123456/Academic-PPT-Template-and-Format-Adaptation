@@ -10,6 +10,7 @@ uncertainties into /app/output/result.json.
 from __future__ import annotations
 
 import argparse
+import hashlib
 import json
 import sys
 from datetime import datetime, timezone
@@ -84,6 +85,32 @@ def main() -> int:
     intake_data = load_json(args.intake_json)
     extra_data = load_json(args.extra_fields) or {}
 
+    issues = []
+    if case_id == "unknown_case":
+        issues.append("No case identity supplied.")
+    if args.evidence_map and (not map_data or not map_data.get("slides")):
+        issues.append("Missing or empty slide evidence map. Supply the correct file.")
+    if args.render_audit and (not audit_data or audit_data.get("verdict") == "FAIL"):
+        issues.append("Missing or failed render audit.")
+    if args.extra_fields and not Path(args.extra_fields).is_file():
+        issues.append("Missing custom field file.")
+    def check_version(path, expected, kind):
+        if path and expected and Path(path).is_file():
+            if hashlib.sha256(Path(path).read_bytes()).hexdigest() != expected:
+                issues.append(f"Stale {kind} version for {Path(path).name}")
+    if map_data and map_data.get("mode") == "adapt":
+        mapped = map_data.get("slides",[])
+        if map_data.get("status") != "ok" or [s.get("page") for s in mapped] != list(range(1,map_data["slides_total"]+1)):
+            issues.append("Adaptation incomplete or changed content. Inspect per-slide records.")
+        if any(not row.get("evidence_locators") or not row.get("master_part") or
+               not row.get("notes_preserved") or not row.get("text_preserved") for row in mapped):
+            issues.append("Incomplete page evidence or source preservation.")
+    if map_data:
+        check_version(args.pptx, map_data.get("pptx_sha256"), "evidence")
+        check_version(args.notes_md, map_data.get("notes_sha256"), "notes")
+    if audit_data:
+        check_version(args.pptx, audit_data.get("pptx_sha256"), "render")
+        check_version(args.pdf or audit_data.get("pdf"), audit_data.get("pdf_sha256"), "preview")
     editable_paths = [args.pptx]
     if args.plan_json:
         editable_paths.append(args.plan_json)
@@ -184,6 +211,10 @@ def main() -> int:
                 "claim": sl.get("claim"),
                 "seconds": sl.get("seconds"),
                 "evidence_locators": sl.get("evidence_locators", []),
+                "layout_part": sl.get("layout_part"),
+                "master_part": sl.get("master_part"),
+                "notes_preserved": sl.get("notes_preserved"),
+                "text_preserved": sl.get("text_preserved"),
                 "uncertainty": sl.get("uncertainty"),
             }
             for sl in (map_data.get("slides", []) if map_data else [])
@@ -233,11 +264,25 @@ def main() -> int:
             else:
                 missing_keys.append(ck)
 
+    for key in contract_keys:
+        if key in result and (result[key] is None or result[key] == "" or
+              (key in {"slide_evidence_map", "evidence_map", "evidence", "page_evidence", "rendered_previews", "preview_images", "slide_images"} and not result[key])):
+            missing_keys.append(key)
+    if args.preview_dir and not slide_pngs:
+        issues.append("No rendered slide PNGs in preview directory.")
+    if audit_data and args.preview_dir and audit_data.get("slides_total") not in (None,len(slide_pngs)):
+        issues.append("Preview count differs from slide count.")
+    if result["case_id"] != case_id:
+        issues.append("Case ID differs from input.")
+    if (issues or missing_keys) and eff_status == "completed":
+        eff_status = "partial"
+    result["status"] = eff_status
     result["contract_check"] = {
+        "verification_errors": issues,
         "declared_contract_keys": contract_keys,
         "missing_contract_keys": missing_keys,
         "missing_artifacts": editable_missing + exports_missing,
-        "all_verified": (not missing_keys) and (not editable_missing) and (not exports_missing),
+        "all_verified": (not issues) and (not missing_keys) and (not editable_missing) and (not exports_missing),
     }
 
     out_path = Path(args.out)

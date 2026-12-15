@@ -342,9 +342,16 @@ def assign_slots(
             pending.append(sh)
 
     unresolved = []
+    def auto_slot(shape, slot):
+        if shape_kind(shape) == "text" and shape.is_placeholder:
+            title_types = {PH.TITLE, PH.CENTER_TITLE, PH.VERTICAL_TITLE}
+            if (shape.placeholder_format.type in title_types) != (slot.placeholder_format.type in title_types):
+                return False
+        return compatible_slot(shape, slot)
+
     for sh in pending:
         idx = sh.placeholder_format.idx
-        if idx in slots and idx not in used and compatible_slot(sh, slots[idx]):
+        if idx in slots and idx not in used and auto_slot(sh, slots[idx]):
             bind(sh, idx, "same_index")
         else:
             unresolved.append(sh)
@@ -361,7 +368,7 @@ def assign_slots(
 
     # Graceful deterministic fallback for multi-column / compatible body slots instead of hard crash!
     for sh in still_left:
-        cands = sorted(idx for idx, sl in slots.items() if idx not in used and compatible_slot(sh, sl))
+        cands = sorted(idx for idx, sl in slots.items() if idx not in used and auto_slot(sh, sl))
         if cands:
             bind(sh, cands[0], "auto_compatible_fallback")
             warnings.append(f"Shape {sh.shape_id} ({sh.name}, old ph={sh.placeholder_format.idx}) auto-mapped to compatible slot idx={cands[0]}; verify visually.")
@@ -424,7 +431,7 @@ def adapt_shapes(
                 resize_node(node, box)
             else:
                 resize_node(node, box)
-            if inherit_txt and node.tag == q(P, "sp"):
+            if (pl or {}).get("inherit_text", inherit_txt) and node.tag == q(P, "sp"):
                 strip_local_text_overrides(node)
             status = "target_placeholder"
         elif pl is not None:
@@ -461,6 +468,7 @@ def adapt_shapes(
                 "source_placeholder": old_ph,
                 "target_placeholder": target_slot,
                 "placement": status,
+                "text_inheritance": bool((pl or {}).get("inherit_text", inherit_txt)) if target_slot is not None and node.tag == q(P, "sp") else None,
                 "slot_match": match_method,
                 "fallback_reason": fallback_reason,
                 "old_box_inches": as_inches(box_old),
@@ -608,6 +616,7 @@ def adapt_deck(source: Path, template: Path, plan: Dict[str, Any], dest: Path) -
 
         for rec in page_reports:
             a_sl = reopened.slides[rec["slide"] - 1]
+            need(partname(a_sl.slide_layout.slide_master) == rec["target_master_output"], f"Slide {rec['slide']}: target master link missing")
             need(partname(a_sl.slide_layout) == rec["target_layout_output"], f"Slide {rec['slide']}: layout link lost on reopen")
             shapes_after = {s.shape_id: s for s in a_sl.shapes}
             ov_warns = []
@@ -628,8 +637,38 @@ def adapt_deck(source: Path, template: Path, plan: Dict[str, Any], dest: Path) -
 
         cand.replace(dest)
 
+    # Compare the saved presentation with the real input, including out-of-scope pages.
+    evidence = []
+    migrated = {p["slide"]:p for p in page_reports}
+    for i, (before, after) in enumerate(zip(old.slides, reopened.slides),1):
+        changed = migrated.get(i)
+        title = after.shapes.title
+        text_ok = visible_texts(before) == visible_texts(after)
+        notes_ok = notes_text(before) == notes_text(after)
+        if not changed:
+            need(partname(before.slide_layout)==partname(after.slide_layout), f"Untargeted slide {i}: layout changed")
+        locators = [dict(id="deck", file=str(source), sha256=orig_hash,
+                         locator=changed["source_locator"] if changed else f"starting_deck slide {i}")]
+        edits = []
+        if changed:
+            locators.append(dict(id="template", file=str(template), sha256=tpl_hash,
+                                 locator=changed["target_layout"]))
+            edits.append({"action":"adapt_layout", "from":changed["starting_layout"],
+                          "to":changed["target_layout"], "object_count":len(changed["objects"])})
+        evidence.append(dict(page=i, id=f"slide-{i}", original_slide_number=i,
+                             title=title.text if title is not None else "", role="adapted" if changed else "preserved",
+                             layout=after.slide_layout.name, layout_part=partname(after.slide_layout),
+                             master_part=partname(after.slide_layout.slide_master),
+                             evidence_locators=locators, edits=edits, text_preserved=text_ok,
+                             notes_preserved=notes_ok, has_notes=bool(notes_text(after)),
+                             uncertainty=None if notes_ok and text_ok else "Review text or notes difference"))
     return {
-        "status": "ok",
+        "status": "ok" if all(x["notes_preserved"] and x["text_preserved"] for x in evidence) else "partial",
+        "mode":"adapt",
+        "pptx":str(dest), "pptx_sha256":sha256_bytes(dest.read_bytes()),
+        "sources":[dict(id="deck",file=str(source),sha256=orig_hash,locator="original slides"),
+                   dict(id="template",file=str(template),sha256=tpl_hash,locator="master and layout parts")],
+        "slides":evidence,
         "starting_deck": str(source),
         "starting_sha256": orig_hash,
         "template": str(template),
@@ -656,20 +695,35 @@ def main() -> int:
     ap.add_argument("plan", type=Path)
     ap.add_argument("output", type=Path)
     ap.add_argument("--report", "--out-report", dest="report", type=Path, required=True)
+    ap.add_argument("--out-map", type=Path, help="Standalone evidence map for the result builder")
+    ap.add_argument("--out-notes", type=Path, help="Extract original notes from the migrated slides")
     args = ap.parse_args()
 
     try:
         need(args.starting_deck.suffix.lower() == args.output.suffix.lower() == ".pptx", "Starting and output files must be .pptx")
         need(args.template.suffix.lower() in (".pptx", ".potx"), "Template must be .pptx or .potx")
         need(args.starting_deck.resolve() != args.output.resolve(), "Output must not overwrite starting_deck")
+        paths = [p.resolve() for p in (args.starting_deck,args.template,args.plan,args.output,args.report,args.out_map,args.out_notes) if p]
+        need(len(set(paths)) == len(paths), "Use distinct input, output and report paths")
         plan = json.loads(args.plan.read_text(encoding="utf-8-sig"))
         rep = adapt_deck(args.starting_deck, args.template, plan, args.output)
+        if args.out_notes:
+            native = Presentation(str(args.output))
+            lines = ["# Speaker notes", ""]
+            for row, slide in zip(rep["slides"], native.slides):
+                lines += [f"## {row['page']}  {row['title']}", "", notes_text(slide) or "_No notes in the source slide._", ""]
+            args.out_notes.parent.mkdir(parents=True,exist_ok=True)
+            args.out_notes.write_text("\n".join(lines), encoding="utf-8")
+            rep["notes_sha256"] = sha256_bytes(args.out_notes.read_bytes())
+        if args.out_map:
+            args.out_map.parent.mkdir(parents=True,exist_ok=True)
+            args.out_map.write_text(json.dumps({k:v for k,v in rep.items() if k!="page_map"},ensure_ascii=False,indent=2)+"\n",encoding="utf-8")
         args.report.parent.mkdir(parents=True, exist_ok=True)
         args.report.write_text(json.dumps(rep, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
         print(
             json.dumps(
                 {
-                    "status": "ok",
+                    "status": rep["status"],
                     "output": rep["output"],
                     "slides_adapted": rep["slides_adapted"],
                     "target_canvas_inches": rep["target_canvas_inches"],

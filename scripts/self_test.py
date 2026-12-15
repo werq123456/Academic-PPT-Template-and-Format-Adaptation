@@ -210,9 +210,18 @@ def main() -> int:
         ap_path.write_text(json.dumps(adapt_plan, indent=2), encoding="utf-8")
         adapted_pptx = out_dir / "adapted_16x9.pptx"
         adapt_rep_p = out_dir / "adaptation_conformance.json"
-        run_py(SCRIPT_DIR / "adapt_template.py", [str(legacy_4x3), str(tpl_potx), str(ap_path), str(adapted_pptx), "--report", str(adapt_rep_p)])
+        run_py(SCRIPT_DIR / "adapt_template.py", [str(legacy_4x3), str(tpl_potx), str(ap_path), str(adapted_pptx), "--report", str(adapt_rep_p),
+                  "--out-map",str(out_dir/"adapt_map.json"),"--out-notes",str(out_dir/"adapt_notes.md")])
         arep = json.loads(adapt_rep_p.read_text(encoding="utf-8"))
         assert arep["whole_deck_migrated"] is True
+        verified = json.loads((out_dir/"adapt_map.json").read_bytes())
+        assert len(verified["slides"]) == arep["slides_total"] > 0
+        for row, mapped in zip(verified["slides"],arep["page_map"]):
+            assert row["master_part"] == mapped["target_master_output"]
+            assert row["layout_part"] == mapped["target_layout_output"]
+            assert row["notes_preserved"] and row["text_preserved"]
+            assert len(row["evidence_locators"]) == 2
+        assert (out_dir/"adapt_notes.md").stat().st_size > 0
         assert arep["source_canvas_inches"] == [10.0, 7.5]
         assert arep["target_canvas_inches"] == [13.333, 7.5]
 
